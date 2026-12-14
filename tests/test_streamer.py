@@ -1,0 +1,308 @@
+"""The streamer against a stand-in server, with a fake camera."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from collections.abc import Awaitable, Callable
+from http import HTTPStatus
+
+import pytest
+from websockets.asyncio.server import ServerConnection, serve
+
+from tiny_http_streamer import client as client_module
+from tiny_http_streamer.client import Rejected, Streamer
+from tiny_http_streamer.config import Config, ConfigError, default_name, load, parse_size
+from tiny_http_streamer.sources import (
+    CameraError,
+    FrameSource,
+    OnFailure,
+    OnFrame,
+    ThreadedSource,
+    create,
+    start_with_timeout,
+)
+from tiny_http_streamer.sources.jpeg import Pacer, fit_inside
+
+SECRET = "s" * 48
+JPEG = b"\xff\xd8 fake jpeg \xff\xd9"
+
+
+class FakeCamera(FrameSource):
+    """Delivers a frame every 10 ms while started."""
+
+    description = "fake camera"
+
+    starts: int
+    stops: int
+    fail_to_open: bool
+    running: threading.Event
+    on_failure: OnFailure | None
+
+    def __init__(self, fail_to_open: bool = False) -> None:
+        self.starts = 0
+        self.stops = 0
+        self.fail_to_open = fail_to_open
+        self.running = threading.Event()
+        self.on_failure = None
+
+    def start(self, on_frame: OnFrame, on_failure: OnFailure) -> None:
+        if self.fail_to_open:
+            raise CameraError("camera is busy")
+        self.starts += 1
+        self.on_failure = on_failure
+        self.running.set()
+
+        def produce() -> None:
+            while self.running.is_set():
+                on_frame(JPEG)
+                time.sleep(0.01)
+
+        threading.Thread(target=produce, daemon=True).start()
+
+    def stop(self) -> None:
+        if self.running.is_set():
+            self.stops += 1
+        self.running.clear()
+
+
+Script = Callable[[ServerConnection], Awaitable[None]]
+
+
+def run_against_server(
+    camera: FakeCamera, script: Script, *, idle_timeout: float = 300.0, secret: str = SECRET
+) -> None:
+    """Run the streamer against a server that plays ``script`` with the first connection."""
+
+    async def scenario() -> None:
+        finished = asyncio.Event()
+        failures: list[BaseException] = []
+
+        async def handler(connection: ServerConnection) -> None:
+            try:
+                assert connection.request is not None
+                assert connection.request.path == "/api/devices/camera?name=cam1"
+                await script(connection)
+            except BaseException as error:
+                failures.append(error)
+            finally:
+                finished.set()
+
+        def check_secret(connection: ServerConnection, request):  # type: ignore[no-untyped-def]
+            if request.headers.get("Authorization") != f"Bearer {SECRET}":
+                return connection.respond(HTTPStatus.FORBIDDEN, "no\n")
+            return None
+
+        async with serve(
+            handler, "127.0.0.1", 0, process_request=check_secret, close_timeout=0.5
+        ) as server:
+            port = server.sockets[0].getsockname()[1]
+            config = Config(
+                secret=secret, server=f"http://127.0.0.1:{port}", name="cam1", idle_timeout=idle_timeout
+            )
+            streamer = asyncio.create_task(Streamer(config, camera).run())
+            done, _ = await asyncio.wait(
+                [streamer, asyncio.create_task(finished.wait())],
+                timeout=5,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            streamer.cancel()
+            result = (await asyncio.gather(streamer, return_exceptions=True))[0]
+            if isinstance(result, Rejected):
+                raise result
+            assert done, "the scenario timed out"
+            if failures:
+                raise failures[0]
+
+    asyncio.run(scenario())
+
+
+async def say(connection: ServerConnection, kind: str) -> None:
+    await connection.send(json.dumps({"type": kind}))
+
+
+def test_camera_is_closed_until_start_and_closes_on_stop() -> None:
+    camera = FakeCamera()
+
+    async def script(connection: ServerConnection) -> None:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(connection.recv(), 0.2)  # idle: nothing sent
+        assert camera.starts == 0
+
+        await say(connection, "start")
+        assert await asyncio.wait_for(connection.recv(), 2) == JPEG
+        assert camera.running.is_set()
+
+        await say(connection, "stop")
+        await asyncio.sleep(0.2)
+        assert not camera.running.is_set()
+        while True:  # frames already on the wire drain, then silence
+            try:
+                await asyncio.wait_for(connection.recv(), 0.2)
+            except TimeoutError:
+                break
+
+    run_against_server(camera, script)
+    assert (camera.starts, camera.stops) == (1, 1)
+
+
+def test_camera_stops_itself_without_heartbeats(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client_module, "WATCHDOG_INTERVAL", 0.05)
+    camera = FakeCamera()
+
+    async def script(connection: ServerConnection) -> None:
+        await say(connection, "start")
+        await asyncio.sleep(0.15)
+        await say(connection, "heartbeat")  # keeps it alive past the first deadline
+        await asyncio.sleep(0.2)
+        assert camera.running.is_set()
+        await asyncio.sleep(0.5)  # then the server goes quiet
+        assert not camera.running.is_set()
+
+        await say(connection, "heartbeat")  # a viewer is still there: resume
+        await asyncio.sleep(0.2)
+        assert camera.running.is_set()
+
+    run_against_server(camera, script, idle_timeout=0.3)
+    assert camera.starts == 2
+
+
+def test_camera_stops_when_the_connection_drops() -> None:
+    camera = FakeCamera()
+
+    async def script(connection: ServerConnection) -> None:
+        await say(connection, "start")
+        await connection.recv()
+        await connection.close()
+        await asyncio.sleep(0.3)
+        assert not camera.running.is_set()
+
+    run_against_server(camera, script)
+
+
+def test_camera_problems_are_reported_to_the_server() -> None:
+    async def expect_error(connection: ServerConnection, text: str) -> None:
+        while True:
+            message = await asyncio.wait_for(connection.recv(), 2)
+            if isinstance(message, str):
+                assert json.loads(message)["type"] == "error"
+                assert text in json.loads(message)["message"]
+                return
+
+    async def cannot_open(connection: ServerConnection) -> None:
+        await say(connection, "start")
+        await expect_error(connection, "camera is busy")
+
+    run_against_server(FakeCamera(fail_to_open=True), cannot_open)
+
+    camera = FakeCamera()
+
+    async def dies_later(connection: ServerConnection) -> None:
+        await say(connection, "start")
+        await connection.recv()
+        assert camera.on_failure is not None
+        camera.on_failure(CameraError("unplugged"))
+        await expect_error(connection, "unplugged")
+        await asyncio.sleep(0.1)
+        assert not camera.running.is_set()
+
+    run_against_server(camera, dies_later)
+
+
+def test_a_wrong_secret_is_fatal() -> None:
+    async def never_reached(connection: ServerConnection) -> None:
+        raise AssertionError("connected with a wrong secret")
+
+    with pytest.raises(Rejected):
+        run_against_server(FakeCamera(), never_reached, secret="wrong")
+
+
+class StuckCamera(ThreadedSource):
+    """Takes a long time to open, like macOS waiting on its permission prompt."""
+
+    opened: threading.Event
+    closed: threading.Event
+
+    def __init__(self) -> None:
+        super().__init__(Config(secret=SECRET))
+        self.opened = threading.Event()
+        self.closed = threading.Event()
+
+    def _open(self) -> None:
+        time.sleep(0.3)
+        self.opened.set()
+
+    def _frames(self):  # type: ignore[no-untyped-def]
+        yield JPEG
+
+    def _close(self) -> None:
+        self.closed.set()
+
+
+def test_a_camera_that_hangs_while_opening_is_given_up_on() -> None:
+    camera = StuckCamera()
+    frames: list[bytes] = []
+    with pytest.raises(CameraError, match="did not open"):
+        start_with_timeout(camera, frames.append, lambda error: None, timeout=0.05)
+    assert camera.opened.wait(2)  # the late open finishes...
+    assert camera.closed.wait(2)  # ...and closes the camera again
+    assert frames == []
+
+
+def test_config_needs_only_the_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("STREAM_SERVER", "STREAM_NAME", "STREAM_SOURCE", "STREAM_DEVICE", "STREAM_SIZE", "STREAM_FPS", "STREAM_QUALITY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("STREAM_SECRET", SECRET)
+    config, _ = load([])
+    assert config.secret == SECRET
+    assert config.url == f"wss://nocroft.se/api/devices/camera?name={default_name()}"
+    assert (config.width, config.height, config.fps) == (640, 480, 10)
+
+    monkeypatch.delenv("STREAM_SECRET")
+    with pytest.raises(ConfigError, match="STREAM_SECRET"):
+        load([])
+    load(["--snapshot", "x.jpg"])  # a local snapshot needs no secret
+
+
+def test_config_details() -> None:
+    assert Config(secret=SECRET, server="http://localhost:8080", name="a").url == "ws://localhost:8080/api/devices/camera?name=a"
+    assert Config(secret=SECRET, server="example.org", name="a").url.startswith("wss://example.org/")
+    with pytest.raises(ConfigError):
+        Config(secret=SECRET, server="ftp://example.org").url
+    assert parse_size("1280x720") == (1280, 720)
+    assert parse_size("641X481") == (640, 480)
+    for bad in ("640", "0x0", "axb"):
+        with pytest.raises(ConfigError):
+            parse_size(bad)
+    for argv in (["--name", "bad name"], ["--fps", "0"], ["--quality", "101"]):
+        with pytest.raises(ConfigError):
+            load(["--secret", SECRET, *argv])
+
+
+def test_frame_helpers() -> None:
+    assert fit_inside(1280, 720, 640, 480) == (640, 360)
+    assert fit_inside(640, 480, 640, 480) == (640, 480)
+    assert fit_inside(320, 240, 640, 480) == (320, 240)  # never scaled up
+
+    pacer = Pacer(fps=20)
+    kept = 0
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline:
+        kept += pacer.due()
+        time.sleep(0.002)
+    assert 8 <= kept <= 12
+
+
+def test_test_pattern_produces_real_jpegs() -> None:
+    source = create(Config(secret=SECRET, source="test", width=320, height=240, fps=30))
+    frames: list[bytes] = []
+    start_with_timeout(source, frames.append, lambda error: None)
+    time.sleep(0.4)
+    source.stop()
+    count = len(frames)
+    assert 5 <= count <= 16
+    assert all(frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9") for frame in frames)
+    time.sleep(0.1)
+    assert len(frames) == count  # nothing after stop

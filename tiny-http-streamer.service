@@ -1,0 +1,29 @@
+# Template. Adjust User and the three paths, then:
+#   sudo cp tiny-http-streamer.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now tiny-http-streamer
+#   journalctl -u tiny-http-streamer -f
+
+[Unit]
+Description=Tiny HTTP streamer (camera to nocroft-backend)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# Any user in the "video" group, which the default user on Raspberry Pi OS is.
+User=pi
+WorkingDirectory=/home/pi/tiny-http-streamer
+# Holds STREAM_SECRET. Keep it readable by this user only: chmod 600 .env
+EnvironmentFile=/home/pi/tiny-http-streamer/.env
+ExecStart=/home/pi/tiny-http-streamer/.venv/bin/python -m tiny_http_streamer
+Restart=always
+RestartSec=5
+# Exit code 78 means the server refused the secret. Restarting cannot fix that.
+RestartPreventExitStatus=78
+
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tiny-http-streamer"
+version = "1.0.0"
+description = "Push a camera to a nocroft-backend server as JPEG frames. Needs only the server's stream secret."
+requires-python = ">=3.11"
+dependencies = [
+    "websockets>=13",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+# USB cameras and the test pattern. A Raspberry Pi camera module does not need it.
+usb = ["av>=12"]
+dev = ["pytest>=8", "av>=12"]
+
+[project.scripts]
+tiny-http-streamer = "tiny_http_streamer.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["tiny_http_streamer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
