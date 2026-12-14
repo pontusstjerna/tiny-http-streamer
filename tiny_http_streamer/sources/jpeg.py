@@ -53,7 +53,11 @@ class JpegEncoder:
         if self._encoder is None or (self._encoder.width, self._encoder.height) != (width, height):
             self._encoder = self._create(width, height)
         picture = frame.reformat(width=width, height=height, format="yuvj420p")
+        # Number the frames ourselves, in the encoder's own time base. A live
+        # camera stamps frames in microseconds, and the encoder refuses a frame
+        # whose time, converted to its own base, is not later than the last one.
         picture.pts = self._count
+        picture.time_base = self._encoder.time_base
         self._count += 1
         packets = self._encoder.encode(picture)
         return bytes(packets[0]) if packets else None

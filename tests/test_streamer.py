@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from fractions import Fraction
 from http import HTTPStatus
 
 import pytest
@@ -24,7 +25,7 @@ from tiny_http_streamer.sources import (
     create,
     start_with_timeout,
 )
-from tiny_http_streamer.sources.jpeg import Pacer, fit_inside
+from tiny_http_streamer.sources.jpeg import JpegEncoder, Pacer, fit_inside, load_av
 
 SECRET = "s" * 48
 JPEG = b"\xff\xd8 fake jpeg \xff\xd9"
@@ -306,3 +307,17 @@ def test_test_pattern_produces_real_jpegs() -> None:
     assert all(frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9") for frame in frames)
     time.sleep(0.1)
     assert len(frames) == count  # nothing after stop
+
+
+def test_frames_stamped_by_a_live_camera_are_all_encoded() -> None:
+    # A camera stamps its frames in microseconds. Renumbering them without also
+    # changing the unit made the encoder see every frame at time zero, and it
+    # refused the second one.
+    av = load_av()
+    encoder = JpegEncoder(640, 480, quality=75)
+    for number in range(5):
+        frame = av.VideoFrame(640, 480, "uyvy422")
+        frame.pts = 1_000_000 + number * 33_333
+        frame.time_base = Fraction(1, 1_000_000)
+        jpeg = encoder.encode(frame)
+        assert jpeg is not None and jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9")
