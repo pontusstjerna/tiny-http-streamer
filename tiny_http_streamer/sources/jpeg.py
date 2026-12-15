@@ -69,7 +69,9 @@ class JpegEncoder:
         encoder.height = height
         encoder.pix_fmt = "yuvj420p"
         encoder.time_base = Fraction(1, 30)
-        encoder.qmin = encoder.qmax = self.quantizer
+        # Set as options, which every PyAV version takes. The qmin and qmax
+        # attributes only exist in newer ones.
+        encoder.options = {"qmin": str(self.quantizer), "qmax": str(self.quantizer)}
         encoder.open()
         return encoder
 
