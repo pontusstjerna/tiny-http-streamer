@@ -14,7 +14,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # USB cameras and the test pattern. A Raspberry Pi camera module does not need it.
-usb = ["av>=12"]
+usb = ["av==13"]
 dev = ["pytest>=8", "av>=12"]
 
 [project.scripts]
