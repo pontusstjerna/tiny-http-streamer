@@ -48,35 +48,23 @@ Python 3.11 or newer is required. Windows is not supported yet.
 PyAV comes as a ready-made package for most systems, but not all. On an old
 Raspberry Pi OS, or with a Python that the packages were not built for,
 `pip install ".[usb]"` tries to build it and fails, or it installs and then
-cannot load. On Linux the streamer can read the camera with the `ffmpeg`
-program instead:
+cannot load. For those rare machines, `--ffmpeg` reads the USB camera with the
+`ffmpeg` program instead. Linux only.
 
 ```sh
 sudo apt install ffmpeg
 python3 -m venv .venv
 .venv/bin/pip install .
+.venv/bin/tiny-http-streamer --ffmpeg
 ```
 
-Note the plain `pip install .`, without `[usb]`. Then run it as usual:
+Note the plain `pip install .`, without `[usb]`. Under systemd, add `--ffmpeg`
+to the `ExecStart` line of the service file.
 
-```sh
-.venv/bin/tiny-http-streamer
-```
+`--device`, `--size`, `--fps` and `--quality` work as usual, and
+`--ffmpeg --snapshot test.jpg` is the quick way to check that the camera opens.
 
-With `--source auto`, the default, ffmpeg is used whenever PyAV cannot be
-loaded and the `ffmpeg` program is installed. The log says so at startup:
-
-```
-14:16:11 INFO PyAV cannot be loaded (No module named 'av'). Using the ffmpeg program instead.
-14:16:11 INFO Camera: USB camera (ffmpeg), 640x480 at 10 fps, quality 75.
-```
-
-To use ffmpeg even though PyAV works, pass `--source ffmpeg` or put
-`STREAM_SOURCE=ffmpeg` in `.env`. `--device`, `--size`, `--fps` and
-`--quality` work as with any other source, and `--snapshot test.jpg` is the
-quick way to check that the camera opens.
-
-Two things differ from the PyAV source:
+Two things differ from reading the camera with PyAV:
 
 - ffmpeg encodes every frame, also when the camera delivers JPEG itself. On a
   Pi Zero, lower `--fps` or `--size` if the CPU cannot keep up.
@@ -102,7 +90,8 @@ environment variable (also read from `.env` in the working directory).
 | `--secret` | `STREAM_SECRET` | required | The server's stream secret. Prefer the environment: a flag is visible in the process list. |
 | `--server` | `STREAM_SERVER` | `https://nocroft.se` | Server address. |
 | `--name` | `STREAM_NAME` | hostname | Name shown on the site. Must be unique per camera. |
-| `--source` | `STREAM_SOURCE` | `auto` | `auto`, `picamera`, `usb`, `ffmpeg` or `test`. Auto picks a Pi camera module if there is one, otherwise USB: with PyAV if it loads, else with the `ffmpeg` program. |
+| `--source` | `STREAM_SOURCE` | `auto` | `auto`, `picamera`, `usb` or `test`. Auto picks a Pi camera module if there is one, otherwise USB. |
+| `--ffmpeg` | | off | Read the USB camera with the `ffmpeg` program. See [USB cameras without PyAV](#usb-cameras-without-pyav). |
 | `--device` | `STREAM_DEVICE` | first USB camera | For example `/dev/video2` on Linux or `1` on a Mac. |
 | `--size` | `STREAM_SIZE` | `640x480` | Frame size. A camera that cannot deliver it is scaled down to fit. |
 | `--fps` | `STREAM_FPS` | `10` | Frames per second. |
@@ -136,7 +125,7 @@ comment at the top of the file.
 
 - **Raspberry Pi camera module:** written against the picamera2 API but not yet run on a Pi.
 - **USB on Linux:** cameras that deliver JPEG are passed through without re-encoding. Not yet run on Linux hardware.
-- **USB through ffmpeg:** Linux only. Run with a generated picture only, not yet with a real camera.
+- **`--ffmpeg`:** Linux only. Run with a generated picture only, not yet with a real camera.
 - **Mac:** the terminal needs camera permission (System Settings > Privacy & Security > Camera). Without it the camera fails to open after 20 seconds.
 
 ## Protocol

@@ -19,7 +19,7 @@ def load_av() -> Any:
     except ImportError:
         raise CameraError(
             'PyAV is needed for USB cameras and the test pattern. Install it with: pip install ".[usb]"'
-            " On Linux, a USB camera also works without it if the ffmpeg program is installed."
+            " If it cannot be installed on a Linux machine, see --ffmpeg."
         ) from None
     return av
 

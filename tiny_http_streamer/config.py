@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 
 DEFAULT_SERVER = "https://nocroft.se"
 DEVICE_PATH = "/api/devices/camera"
-SOURCES = ("auto", "picamera", "usb", "ffmpeg", "test")
+SOURCES = ("auto", "picamera", "usb", "test")
 NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
@@ -30,6 +30,7 @@ class Config:
     height: int = 480
     fps: int = 10
     quality: int = 75
+    ffmpeg: bool = False
     idle_timeout: float = 300.0
 
     @property
@@ -75,8 +76,10 @@ def load(argv: list[str] | None = None) -> tuple[Config, argparse.Namespace]:
     parser.add_argument("--name", default=env.get("STREAM_NAME") or default_name(),
                         help="camera name shown on the site (default: this machine's hostname)")
     parser.add_argument("--source", default=env.get("STREAM_SOURCE") or "auto", choices=SOURCES,
-                        help="which camera to use (default auto: Pi camera if present, else USB with PyAV, "
-                             "else USB with the ffmpeg program)")
+                        help="which camera to use (default auto: Pi camera if present, else USB)")
+    parser.add_argument("--ffmpeg", action="store_true",
+                        help="read the USB camera with the ffmpeg program, for the rare Linux "
+                             "machine where PyAV cannot be installed")
     parser.add_argument("--device", default=env.get("STREAM_DEVICE") or None,
                         help="USB camera to open, e.g. /dev/video2 on Linux or 1 on a Mac")
     parser.add_argument("--size", default=env.get("STREAM_SIZE") or "640x480",
@@ -108,6 +111,7 @@ def load(argv: list[str] | None = None) -> tuple[Config, argparse.Namespace]:
     config = Config(
         secret=secret, server=args.server, name=args.name, source=args.source,
         device=args.device, width=width, height=height, fps=fps, quality=quality,
+        ffmpeg=args.ffmpeg,
     )
     config.url  # fail now if the server address is unusable
     return config, args

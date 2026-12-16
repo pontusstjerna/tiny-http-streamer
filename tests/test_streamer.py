@@ -29,7 +29,6 @@ from tiny_http_streamer.sources import (
     create,
     start_with_timeout,
 )
-from tiny_http_streamer.sources import usb_kind
 from tiny_http_streamer.sources.ffmpeg import FfmpegCamera, cut_jpegs
 from tiny_http_streamer.sources.jpeg import JpegEncoder, Pacer, fit_inside, load_av
 
@@ -363,25 +362,14 @@ class GeneratedPicture(FfmpegCamera):
         return ["-re", "-f", "lavfi", "-i", f"{self.source}=size={size}:rate={config.fps}"]
 
 
-def test_the_ffmpeg_source_is_chosen_by_name() -> None:
-    assert isinstance(create(Config(secret=SECRET, source="ffmpeg")), FfmpegCamera)
-
-
-def test_auto_falls_back_to_ffmpeg_only_when_pyav_cannot_be_loaded(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    installed = {"ffmpeg": "/usr/bin/ffmpeg"}
-    monkeypatch.setattr(shutil, "which", lambda program: installed.get(program))
+def test_the_ffmpeg_flag_swaps_only_how_usb_cameras_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
-    assert usb_kind() == "usb"  # PyAV works here
-
-    monkeypatch.setitem(sys.modules, "av", None)  # makes "import av" fail
-    assert usb_kind() == "ffmpeg"
-    monkeypatch.setattr(sys, "platform", "darwin")
-    assert usb_kind() == "usb"  # the ffmpeg source is Linux only
-    monkeypatch.setattr(sys, "platform", "linux")
-    installed.clear()
-    assert usb_kind() == "usb"  # no ffmpeg either: left to PyAV's install hint
+    with_flag, _ = load(["--secret", SECRET, "--source", "usb", "--ffmpeg"])
+    without, _ = load(["--secret", SECRET, "--source", "usb"])
+    assert isinstance(create(with_flag), FfmpegCamera)
+    assert not isinstance(create(without), FfmpegCamera)
+    pattern, _ = load(["--secret", SECRET, "--source", "test", "--ffmpeg"])
+    assert not isinstance(create(pattern), FfmpegCamera)
 
 
 @pytest.mark.skipif(not ffmpeg_runs(), reason="needs a working ffmpeg program")
@@ -389,7 +377,7 @@ def test_the_ffmpeg_source_delivers_jpegs_and_stops_cleanly() -> None:
     av = load_av()
     frames: list[bytes] = []
     failures: list[Exception] = []
-    camera = GeneratedPicture(Config(secret=SECRET, source="ffmpeg", width=320, height=240, fps=20))
+    camera = GeneratedPicture(Config(secret=SECRET, ffmpeg=True, width=320, height=240, fps=20))
     for _ in range(2):  # the second round is a restart, as for the next viewer
         frames.clear()
         start_with_timeout(camera, frames.append, failures.append)
@@ -408,7 +396,7 @@ def test_the_ffmpeg_source_delivers_jpegs_and_stops_cleanly() -> None:
 @pytest.mark.skipif(not ffmpeg_runs(), reason="needs a working ffmpeg program")
 def test_the_ffmpeg_source_reports_why_the_camera_did_not_open() -> None:
     failures: list[Exception] = []
-    camera = GeneratedPicture(Config(secret=SECRET, source="ffmpeg"))
+    camera = GeneratedPicture(Config(secret=SECRET, ffmpeg=True))
     camera.source = "no-such-picture"
     start_with_timeout(camera, lambda frame: None, failures.append)
     deadline = time.monotonic() + 10

@@ -62,7 +62,7 @@ def _jpeg_end(data: bytes) -> int | None:
 
 
 class FfmpegCamera(ThreadedSource):
-    description = "USB camera (ffmpeg)"
+    description = "USB camera through ffmpeg"
 
     _process: subprocess.Popen[bytes] | None
     _errors: IO[bytes] | None
@@ -75,7 +75,7 @@ class FfmpegCamera(ThreadedSource):
     def _input(self) -> list[str]:
         """The ffmpeg arguments that open the camera."""
         if not sys.platform.startswith("linux"):
-            raise CameraError("The ffmpeg source only works on Linux. Use --source usb here.")
+            raise CameraError("--ffmpeg only works on Linux. Leave it out here.")
         config = self.config
         return [
             "-f", "v4l2",
