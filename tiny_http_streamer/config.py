@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 
 DEFAULT_SERVER = "https://nocroft.se"
 DEVICE_PATH = "/api/devices/camera"
-SOURCES = ("auto", "picamera", "usb", "test")
+SOURCES = ("auto", "picamera", "usb", "ffmpeg", "test")
 NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
@@ -75,7 +75,8 @@ def load(argv: list[str] | None = None) -> tuple[Config, argparse.Namespace]:
     parser.add_argument("--name", default=env.get("STREAM_NAME") or default_name(),
                         help="camera name shown on the site (default: this machine's hostname)")
     parser.add_argument("--source", default=env.get("STREAM_SOURCE") or "auto", choices=SOURCES,
-                        help="which camera to use (default auto: Pi camera if present, else USB)")
+                        help="which camera to use (default auto: Pi camera if present, else USB with PyAV, "
+                             "else USB with the ffmpeg program)")
     parser.add_argument("--device", default=env.get("STREAM_DEVICE") or None,
                         help="USB camera to open, e.g. /dev/video2 on Linux or 1 on a Mac")
     parser.add_argument("--size", default=env.get("STREAM_SIZE") or "640x480",

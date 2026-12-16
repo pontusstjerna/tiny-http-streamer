@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import sys
 import threading
 from abc import ABC, abstractmethod
@@ -136,13 +137,24 @@ def start_with_timeout(
         raise error if isinstance(error, CameraError) else CameraError(str(error))
 
 
+def usb_kind() -> str:
+    """How to read a USB camera here: with PyAV, or failing that the ffmpeg program."""
+    try:
+        import av  # noqa: F401
+    except ImportError as error:
+        if sys.platform.startswith("linux") and shutil.which("ffmpeg"):
+            log.info("PyAV cannot be loaded (%s). Using the ffmpeg program instead.", error)
+            return "ffmpeg"
+    return "usb"
+
+
 def create(config: Config) -> FrameSource:
     """Pick the frame source for this machine and config."""
     kind = config.source
     if kind == "auto":
         from .picamera import has_pi_camera
 
-        kind = "picamera" if has_pi_camera() else "usb"
+        kind = "picamera" if has_pi_camera() else usb_kind()
 
     if kind == "picamera":
         from .picamera import PiCamera
@@ -152,6 +164,10 @@ def create(config: Config) -> FrameSource:
         from .pattern import TestPattern
 
         return TestPattern(config)
+    if kind == "ffmpeg":
+        from .ffmpeg import FfmpegCamera
+
+        return FfmpegCamera(config)
     if sys.platform == "win32":
         raise CameraError("Windows is not supported yet. Use --source test to try the connection.")
     from .usb import UsbCamera

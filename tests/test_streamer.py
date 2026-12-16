@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import shutil
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -25,6 +29,8 @@ from tiny_http_streamer.sources import (
     create,
     start_with_timeout,
 )
+from tiny_http_streamer.sources import usb_kind
+from tiny_http_streamer.sources.ffmpeg import FfmpegCamera, cut_jpegs
 from tiny_http_streamer.sources.jpeg import JpegEncoder, Pacer, fit_inside, load_av
 
 SECRET = "s" * 48
@@ -321,3 +327,92 @@ def test_frames_stamped_by_a_live_camera_are_all_encoded() -> None:
         frame.time_base = Fraction(1, 1_000_000)
         jpeg = encoder.encode(frame)
         assert jpeg is not None and jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9")
+
+
+def test_jpegs_are_cut_out_of_a_stream_split_anywhere() -> None:
+    def jpeg(scan: bytes) -> bytes:
+        # A header segment that happens to contain the end marker, then the picture data.
+        header = b"\xff\xe0" + (6).to_bytes(2, "big") + b"\xff\xd9ab"
+        start_of_scan = b"\xff\xda" + (3).to_bytes(2, "big") + b"\x00"
+        return b"\xff\xd8" + header + start_of_scan + scan + b"\xff\xd9"
+
+    pictures = [jpeg(b"first\xff\x00scan"), jpeg(b""), jpeg(b"third" * 100)]
+    stream = b"".join(pictures)
+    for size in (1, 7, len(stream)):
+        chunks = [stream[at : at + size] for at in range(0, len(stream), size)]
+        assert list(cut_jpegs(chunks)) == pictures
+    assert list(cut_jpegs([stream[:-1]])) == pictures[:2]  # the last one is not complete yet
+    with pytest.raises(CameraError):
+        list(cut_jpegs([b"not a jpeg at all"]))
+
+
+def ffmpeg_runs() -> bool:
+    if shutil.which("ffmpeg") is None:
+        return False
+    return subprocess.run(["ffmpeg", "-version"], capture_output=True).returncode == 0
+
+
+class GeneratedPicture(FfmpegCamera):
+    """The ffmpeg source with ffmpeg's own test picture in place of a camera."""
+
+    source: str = "testsrc"
+
+    def _input(self) -> list[str]:
+        config = self.config
+        size = f"{config.width}x{config.height}"
+        return ["-re", "-f", "lavfi", "-i", f"{self.source}=size={size}:rate={config.fps}"]
+
+
+def test_the_ffmpeg_source_is_chosen_by_name() -> None:
+    assert isinstance(create(Config(secret=SECRET, source="ffmpeg")), FfmpegCamera)
+
+
+def test_auto_falls_back_to_ffmpeg_only_when_pyav_cannot_be_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    installed = {"ffmpeg": "/usr/bin/ffmpeg"}
+    monkeypatch.setattr(shutil, "which", lambda program: installed.get(program))
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert usb_kind() == "usb"  # PyAV works here
+
+    monkeypatch.setitem(sys.modules, "av", None)  # makes "import av" fail
+    assert usb_kind() == "ffmpeg"
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert usb_kind() == "usb"  # the ffmpeg source is Linux only
+    monkeypatch.setattr(sys, "platform", "linux")
+    installed.clear()
+    assert usb_kind() == "usb"  # no ffmpeg either: left to PyAV's install hint
+
+
+@pytest.mark.skipif(not ffmpeg_runs(), reason="needs a working ffmpeg program")
+def test_the_ffmpeg_source_delivers_jpegs_and_stops_cleanly() -> None:
+    av = load_av()
+    frames: list[bytes] = []
+    failures: list[Exception] = []
+    camera = GeneratedPicture(Config(secret=SECRET, source="ffmpeg", width=320, height=240, fps=20))
+    for _ in range(2):  # the second round is a restart, as for the next viewer
+        frames.clear()
+        start_with_timeout(camera, frames.append, failures.append)
+        deadline = time.monotonic() + 10
+        while len(frames) < 5 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        process = camera._process
+        camera.stop()
+        assert len(frames) >= 5 and failures == []
+        assert process is not None and process.poll() is not None  # ffmpeg is gone
+        with av.open(io.BytesIO(frames[-1]), format="mjpeg") as container:
+            picture = next(container.decode(video=0))
+        assert (picture.width, picture.height) == (320, 240)
+
+
+@pytest.mark.skipif(not ffmpeg_runs(), reason="needs a working ffmpeg program")
+def test_the_ffmpeg_source_reports_why_the_camera_did_not_open() -> None:
+    failures: list[Exception] = []
+    camera = GeneratedPicture(Config(secret=SECRET, source="ffmpeg"))
+    camera.source = "no-such-picture"
+    start_with_timeout(camera, lambda frame: None, failures.append)
+    deadline = time.monotonic() + 10
+    while not failures and time.monotonic() < deadline:
+        time.sleep(0.05)
+    camera.stop()
+    assert len(failures) == 1 and "ffmpeg could not read the camera" in str(failures[0])
