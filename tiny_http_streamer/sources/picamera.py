@@ -69,6 +69,13 @@ class PiCamera(FrameSource):
                 "and create the virtualenv with --system-site-packages."
             ) from None
 
+        if not Picamera2.global_camera_info():
+            # Without this check, picamera2 fails with "list index out of range".
+            raise CameraError(
+                "No camera module was found. Check that the ribbon cable is seated at "
+                "both ends, then restart the Pi: it only looks for a camera when it starts."
+            )
+
         config = self.config
         levels = [
             (30, Quality.VERY_LOW),
