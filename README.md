@@ -139,6 +139,26 @@ For anyone writing another client, for example on a microcontroller:
 
 The server closes with code 4409 if the name is already connected.
 
+## Use it as a library
+
+A program that needs the camera for more than streaming can run the streamer
+inside itself instead of beside itself. Give `Streamer` a `Config` and a
+frame source, and await `run()`:
+
+```python
+from tiny_http_streamer.client import Streamer
+from tiny_http_streamer.config import Config
+from tiny_http_streamer.sources import create
+
+config = Config(secret="...", name="robot")
+await Streamer(config, create(config)).run()
+```
+
+A frame source is anything that subclasses `FrameSource`. To get more out of
+a Raspberry Pi camera than the stream, subclass `PiCamera` and override
+`_video_configuration`, for example to add a second small picture for image
+analysis. [RobotPi](https://github.com/pontusstjerna/RobotPi) does both.
+
 ## Development
 
 ```sh

@@ -81,16 +81,28 @@ class PiCamera(FrameSource):
         try:
             camera = Picamera2()
             self._camera = camera
-            camera.configure(
-                camera.create_video_configuration(
-                    main={"size": (config.width, config.height)},
-                    controls={"FrameRate": config.fps},
-                )
-            )
+            camera.configure(self._video_configuration(camera))
             camera.start_recording(MJPEGEncoder(), FileOutput(_FrameWriter(on_frame)), quality=quality)
         except Exception as error:
             self.stop()
             raise CameraError(f"Could not start the Pi camera: {error}") from error
+
+    @property
+    def camera(self) -> Any:
+        """The open ``Picamera2``, or None while the camera is closed.
+
+        For a program that embeds the streamer and also wants frames itself.
+        """
+        return self._camera
+
+    def _video_configuration(self, camera: Any) -> Any:
+        """The picamera2 configuration to run with. Override it to ask for more,
+        for example a second small stream. The ``main`` stream is what is sent."""
+        config = self.config
+        return camera.create_video_configuration(
+            main={"size": (config.width, config.height)},
+            controls={"FrameRate": config.fps},
+        )
 
     def stop(self) -> None:
         camera, self._camera = self._camera, None
